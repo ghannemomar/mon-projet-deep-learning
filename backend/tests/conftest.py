@@ -1,5 +1,6 @@
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 import cv2
@@ -10,6 +11,9 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # pour "import app"
 os.environ.pop("MLFLOW_TRACKING_URI", None)
 os.environ["MODEL_PATH"] = "/chemin/inexistant/model.onnx"  # aucun vrai modèle en CI
+_TMP = Path(tempfile.mkdtemp())
+os.environ["PREDICTIONS_LOG"] = str(_TMP / "predictions.jsonl")  # journal isolé pour les tests
+os.environ["DRIFT_STATUS_PATH"] = str(_TMP / "drift_status.json")
 
 from app.main import app  # noqa: E402
 
@@ -65,3 +69,8 @@ def client_with_model(client):
 def jpeg_bytes():
     img = np.full((200, 300, 3), 127, np.uint8)
     return cv2.imencode(".jpg", img)[1].tobytes()
+
+
+@pytest.fixture
+def tmp_paths():
+    return _TMP
