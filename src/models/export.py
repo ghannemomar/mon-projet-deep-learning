@@ -109,7 +109,7 @@ def main() -> None:
             )
             mlflow.log_metric("onnx_test_mAP50", float(m.box.map50))
             ref = run.data.metrics.get("test_mAP50", m.box.map50)
-            ok = abs(m.box.map50 - ref) < cfg_export.get("max_map_drop", 0.02)  # écart maximal toléré
+            ok = bool(abs(m.box.map50 - ref) < cfg_export.get("max_map_drop", 0.02))  # écart maximal toléré
             print(f"mAP50 ONNX={m.box.map50:.3f} vs PyTorch={ref:.3f} -> {'OK' if ok else 'ÉCART'}")
         info = mlflow.onnx.log_model(
             onnx.load(str(onnx_path)), "onnx_model", registered_model_name=MODEL_NAME
@@ -134,9 +134,9 @@ def main() -> None:
             {
                 "version": int(version),
                 "onnx_ok": ok,
-                "onnx_cpu_ms_p50": onnx_cpu["p50"],
-                "torch_cpu_ms_p50": torch_cpu["p50"],
-                "onnx_speedup": torch_cpu["p50"] / onnx_cpu["p50"],
+                "onnx_cpu_ms_p50": float(onnx_cpu["p50"]),
+                "torch_cpu_ms_p50": float(torch_cpu["p50"]),
+                "onnx_speedup": float(torch_cpu["p50"] / onnx_cpu["p50"]),
             },
             open("reports/export_metrics.json", "w"),
             indent=2,

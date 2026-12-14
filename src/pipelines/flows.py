@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -167,8 +168,9 @@ def ensure_reference(min_rows: int, max_images: int = 100) -> int:
         return have
     images = []
     for folder in (ROOT / "data/processed/images/test", ROOT / params()["prepare"]["raw_dir"] / "images"):
-        images = sorted(folder.glob("*.jpg"))[:max_images]
-        if images:
+        images = sorted(folder.glob("*.jpg"))
+        if images:  # échantillon aléatoire reproductible, pas les premiers noms triés
+            images = random.Random(0).sample(images, min(max_images, len(images)))
             break
     if not images:
         raise FileNotFoundError("Pas d'images pour construire la référence (lancer dvc pull)")

@@ -50,6 +50,8 @@ def main():
 
     rng = random.Random(args.seed)
     images = find_images()
+    if args.mode == "reference":  # échantillon représentatif, reproductible
+        images = random.Random(args.seed).sample(images, min(args.n, len(images)))
     source = "reference" if args.mode == "reference" else "simulation"
     ok = errors = 0
     latencies = []
