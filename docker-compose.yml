@@ -97,7 +97,7 @@ services:
       - --web.enable-lifecycle
     volumes:
       - ./configs/prometheus:/etc/prometheus:ro
-      - ./monitoring/targets:/etc/prometheus/targets:ro   # cibles staging/prod ajoutées par deploy.sh
+      - ./monitoring/targets:/etc/prometheus-targets:ro   # cibles staging/prod ajoutées par deploy.sh
     ports: ["9090:9090"]
     restart: unless-stopped
 
