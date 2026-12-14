@@ -1,0 +1,15 @@
+# Dépendances des tests unitaires de la partie ML (dossier tests/), sans torch ni ultralytics.
+# (Les tests de l'API ont leur propre fichier : backend/requirements-dev.txt.)
+pytest==8.3.4
+httpx
+black==24.10.0
+flake8==7.1.1
+numpy<2.3
+pillow
+pyyaml
+pandas
+mlflow==2.19.0
+sqlalchemy<2.1
+dvc>=3.50
+prefect==3.9.8
+evidently==0.7.23
