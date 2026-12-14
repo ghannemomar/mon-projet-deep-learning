@@ -1,13 +1,62 @@
+# Pipeline reproductible : preprocessing -> entraînement -> évaluation -> export.
+# Une commande : dvc repro   (dvc dag pour le graphe, dvc metrics show pour les scores)
 stages:
   prepare:
     cmd: python -m src.data.dataset
     deps:
       - src/data/dataset.py
-      # Les listes de fichiers identifient les données (version figée de SH17) ; on ne hache pas
-      # les 14 Go d'images à chaque exécution (30 min sur le disque réseau de Kaggle).
-      - data/raw/train_files.txt
-      - data/raw/val_files.txt
+      - src/data/validation.py
+      # Les listes de fichiers identifient la version des données brutes (data/sample.dvc pour
+      # l'échantillon) ; on évite de hacher les 14 Go d'images de SH17 complet à chaque exécution.
+      - ${prepare.raw_dir}/train_files.txt
+      - ${prepare.raw_dir}/val_files.txt
     params:
       - prepare
     outs:
       - data/processed
+  train:
+    cmd: python -m src.models.train
+    deps:
+      - data/processed
+      - src/models/train.py
+      - src/models/architecture.py
+    params:
+      - train
+    outs:
+      - artifacts/best.pt
+      - reports/train_run.json:
+          cache: false
+    metrics:
+      - reports/train_metrics.json:
+          cache: false
+  evaluate:
+    cmd: python -m src.models.evaluate --pipeline
+    deps:
+      - artifacts/best.pt
+      - reports/train_run.json
+      - data/processed
+      - src/models/evaluate.py
+      - src/models/metrics.py
+    params:
+      - evaluate
+    metrics:
+      - reports/eval_metrics.json:
+          cache: false
+    plots:
+      - reports/recall_by_size.csv:
+          x: taille
+          y: rappel
+          cache: false
+  export:
+    cmd: python -m src.models.export --pipeline
+    deps:
+      - artifacts/best.pt
+      - reports/train_run.json
+      - src/models/export.py
+    params:
+      - export
+    outs:
+      - artifacts/model.onnx
+    metrics:
+      - reports/export_metrics.json:
+          cache: false

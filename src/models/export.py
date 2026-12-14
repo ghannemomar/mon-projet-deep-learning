@@ -29,6 +29,7 @@ from mlflow import MlflowClient
 from ultralytics import YOLO
 
 from src.models.evaluate import best_run
+from src.utils.data_config import data_yaml
 from src.utils.mlflow_utils import MODEL_NAME, setup_experiment
 
 
@@ -47,21 +48,34 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run-id")
     ap.add_argument("--skip-accuracy-check", action="store_true")
+    ap.add_argument(
+        "--pipeline",
+        action="store_true",
+        help="exporte le run de l'étape train (DVC), l'enregistre en staging sans le promouvoir",
+    )
     args = ap.parse_args()
     exp_id = setup_experiment()
-    run_id = args.run_id or best_run(exp_id)["run_id"]
+    cfg_export = yaml.safe_load(open("params.yaml")).get("export", {})
+    if args.pipeline:
+        run_id, weights = json.load(open("reports/train_run.json"))["run_id"], "artifacts/best.pt"
+    else:
+        run_id = args.run_id or best_run(exp_id)["run_id"]
+        weights = mlflow.get_run(run_id).data.tags.get("weights_path")
+        if not weights or not Path(weights).exists():
+            weights = mlflow.artifacts.download_artifacts(run_id=run_id, artifact_path="weights/best.pt")
     run = mlflow.get_run(run_id)
     imgsz = int(run.data.params["imgsz"])
-    weights = run.data.tags.get("weights_path")
-    if not weights or not Path(weights).exists():
-        weights = mlflow.artifacts.download_artifacts(run_id=run_id, artifact_path="weights/best.pt")
     print(f"Export du run {run.info.run_name} ({run_id}), imgsz={imgsz}")
 
     model = YOLO(weights)
-    onnx_path = Path(model.export(format="onnx", imgsz=imgsz, opset=17, simplify=True, dynamic=False))
+    onnx_path = Path(
+        model.export(
+            format="onnx", imgsz=imgsz, opset=cfg_export.get("opset", 17), simplify=True, dynamic=False
+        )
+    )
 
     # latence CPU du réseau seul (même tenseur d'entrée pour les deux moteurs)
-    cfg_path = "runs/data.yaml"
+    cfg_path = data_yaml()
     cfg = yaml.safe_load(open(cfg_path))
     sample = sorted((Path(cfg["path"]) / cfg["test"]).glob("*.jpg"))[0]
     img = cv2.imread(str(sample))
@@ -70,9 +84,11 @@ def main() -> None:
     net = YOLO(weights).model.float().eval().to("cpu")
     tensor = torch.from_numpy(blob)
     with torch.no_grad():
-        torch_cpu = bench(lambda: net(tensor))
+        torch_cpu = bench(lambda: net(tensor), n=cfg_export.get("bench_runs", 50))
     sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
-    onnx_cpu = bench(lambda: sess.run(None, {sess.get_inputs()[0].name: blob}))
+    onnx_cpu = bench(
+        lambda: sess.run(None, {sess.get_inputs()[0].name: blob}), n=cfg_export.get("bench_runs", 50)
+    )
     print(f"PyTorch CPU p50={torch_cpu['p50']:.1f} ms | ONNX CPU p50={onnx_cpu['p50']:.1f} ms")
 
     with mlflow.start_run(run_id=run_id):
@@ -93,7 +109,7 @@ def main() -> None:
             )
             mlflow.log_metric("onnx_test_mAP50", float(m.box.map50))
             ref = run.data.metrics.get("test_mAP50", m.box.map50)
-            ok = abs(m.box.map50 - ref) < 0.02  # au plus 2 points d'écart
+            ok = abs(m.box.map50 - ref) < cfg_export.get("max_map_drop", 0.02)  # écart maximal toléré
             print(f"mAP50 ONNX={m.box.map50:.3f} vs PyTorch={ref:.3f} -> {'OK' if ok else 'ÉCART'}")
         info = mlflow.onnx.log_model(
             onnx.load(str(onnx_path)), "onnx_model", registered_model_name=MODEL_NAME
@@ -106,6 +122,27 @@ def main() -> None:
     client.set_registered_model_alias(MODEL_NAME, "staging", version)
     client.set_model_version_tag(MODEL_NAME, version, "imgsz", str(imgsz))
     client.set_model_version_tag(MODEL_NAME, version, "run_name", run.info.run_name)
+    client.set_model_version_tag(MODEL_NAME, version, "onnx_ok", str(ok))
+    client.set_model_version_tag(
+        MODEL_NAME, version, "val_best_mAP50_95", str(run.data.metrics.get("val_best_mAP50_95"))
+    )
+    if args.pipeline:
+        # pipeline : le modèle reste candidat (alias staging) ; la porte de qualité décide de la promotion
+        Path("artifacts").mkdir(exist_ok=True)
+        shutil.copy(onnx_path, "artifacts/model.onnx")
+        json.dump(
+            {
+                "version": int(version),
+                "onnx_ok": ok,
+                "onnx_cpu_ms_p50": onnx_cpu["p50"],
+                "torch_cpu_ms_p50": torch_cpu["p50"],
+                "onnx_speedup": torch_cpu["p50"] / onnx_cpu["p50"],
+            },
+            open("reports/export_metrics.json", "w"),
+            indent=2,
+        )
+        print(f"Registry : {MODEL_NAME} v{version} -> staging (candidat)")
+        return
     if ok:
         client.set_registered_model_alias(MODEL_NAME, "production", version)
         try:  # vocabulaire "Staging / Production" des anciennes versions de MLflow

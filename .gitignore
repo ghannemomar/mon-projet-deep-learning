@@ -3,11 +3,13 @@
 /data/processed
 *.pt
 *.onnx
-/runs/
 /mlruns/
 /mlflow/
 /models/
-/reports/
+/reports/*.png
+/artifacts/
+/dvc-storage/
+/runs/
 # Python
 .venv/
 __pycache__/
@@ -18,3 +20,14 @@ node_modules/
 frontend/dist/
 # Secrets
 .env
+# Monitoring (journaux et rapports générés)
+/monitoring/logs/
+/monitoring/reports/
+/monitoring/*.json
+/monitoring/*.jsonl
+# Données ajoutées / rejetées par l'ingestion
+/data/incoming/
+/data/quarantine/
+# Déploiement local
+/.deploy/
+/monitoring/targets/

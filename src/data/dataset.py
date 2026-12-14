@@ -22,6 +22,8 @@ from pathlib import Path
 import yaml
 from PIL import Image, ImageOps
 
+from src.data.validation import validate_dataset
+
 # Ordre de sh17.yaml (alphabétique), PAS celui du README (vérifié visuellement)
 NAMES = [
     "person",
@@ -43,8 +45,12 @@ NAMES = [
     "safety-vest",
 ]
 
-RAW = Path(os.getenv("SH17_RAW", "data/raw"))
 OUT = Path("data/processed")
+
+
+def raw_dir(params: dict) -> Path:
+    """data/sample (échantillon local, CPU) ou data/raw (SH17 complet, Kaggle) ; SH17_RAW prioritaire."""
+    return Path(os.getenv("SH17_RAW", params.get("raw_dir", "data/raw")))
 
 
 def read_list(path: Path) -> list[str]:
@@ -53,9 +59,9 @@ def read_list(path: Path) -> list[str]:
     return sorted({Path(line.strip().replace("\\", "/")).name for line in lines if line.strip()})
 
 
-def process(name: str, split: str, max_side: int) -> int:
+def process(name: str, split: str, max_side: int, raw: Path) -> int:
     stem = Path(name).stem
-    with Image.open(RAW / "images" / name) as img:
+    with Image.open(raw / "images" / name) as img:
         w, h = img.size
         scale = max_side / max(w, h)
         if scale < 1:
@@ -67,7 +73,7 @@ def process(name: str, split: str, max_side: int) -> int:
         if scale < 1:
             img = img.resize((round(w * scale), round(h * scale)), Image.LANCZOS)
         img.save(OUT / "images" / split / f"{stem}.jpg", quality=92)
-    src_lbl = RAW / "labels" / f"{stem}.txt"
+    src_lbl = raw / "labels" / f"{stem}.txt"
     dst_lbl = OUT / "labels" / split / f"{stem}.txt"
     if src_lbl.exists():
         shutil.copy(src_lbl, dst_lbl)
@@ -86,8 +92,14 @@ def make_splits(train: list[str], test: list[str], val_frac: float, seed: int) -
 
 def main() -> None:
     p = yaml.safe_load(open("params.yaml"))["prepare"]
+    raw = raw_dir(p)
+    if p.get("validate", True):  # désactivé sur SH17 complet (lecture lente sur Kaggle)
+        report = validate_dataset(raw)
+        print(f"Validation de {raw} : {report['images']} images, {len(report['errors'])} erreur(s)")
+        if report["errors"]:
+            raise ValueError(f"Données invalides : {report['errors'][:5]}")
     splits = make_splits(
-        read_list(RAW / "train_files.txt"), read_list(RAW / "val_files.txt"), p["val_frac"], p["seed"]
+        read_list(raw / "train_files.txt"), read_list(raw / "val_files.txt"), p["val_frac"], p["seed"]
     )
     if OUT.exists():
         shutil.rmtree(OUT)
@@ -96,7 +108,9 @@ def main() -> None:
         (OUT / "images" / split).mkdir(parents=True)
         (OUT / "labels" / split).mkdir(parents=True)
         with Pool(os.cpu_count()) as pool:
-            counts = pool.map(partial(process, split=split, max_side=p["max_side"]), names, chunksize=16)
+            counts = pool.map(
+                partial(process, split=split, max_side=p["max_side"], raw=raw), names, chunksize=16
+            )
         stats[split] = {"images": len(names), "instances": sum(counts)}
         print(f"{split}: {stats[split]}")
 

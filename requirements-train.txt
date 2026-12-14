@@ -1,3 +1,6 @@
+# Dépendances de la partie ML (entraînement, DVC, MLflow, orchestration, drift).
+# Sur Kaggle : pip install -r requirements-train.txt (torch est déjà installé).
+# En local / Docker : torch CPU est installé avant (voir docker/train.Dockerfile).
 ultralytics>=8.3.0
 mlflow==2.19.0
 sqlalchemy<2.1          # mlflow 2.19 ne supporte pas SQLAlchemy 2.1
@@ -8,3 +11,6 @@ onnxruntime
 pandas
 matplotlib
 pyyaml
+prefect==3.9.8          # orchestration (flows, planification, retries)
+evidently==0.7.23       # détection de dérive (data / concept drift)
+httpx                   # appels à l'API (reload du modèle, images de référence)

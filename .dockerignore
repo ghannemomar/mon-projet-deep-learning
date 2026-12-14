@@ -1,0 +1,16 @@
+.git
+data
+mlflow
+models
+runs
+artifacts
+dvc-storage
+monitoring
+frontend/node_modules
+frontend/dist
+**/__pycache__
+.venv
+report
+*.pdf
+.dvc/cache
+.dvc/tmp

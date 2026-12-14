@@ -1,0 +1,31 @@
+# Profil GPU (Kaggle, SH17 complet) : copié sur params.yaml par le notebook Kaggle.
+prepare:
+  raw_dir: data/raw
+  max_side: 1280
+  val_frac: 0.1
+  seed: 42
+  validate: false        # lecture des 8 099 labels trop lente sur le disque réseau de Kaggle
+train:
+  model: yolov8n
+  imgsz: 640
+  epochs: 30
+  batch: 32
+  patience: 10
+  seed: 42
+  cache: ram
+  workers: 4
+  device: "0"
+  fraction: 1.0
+evaluate:
+  conf: 0.25
+export:
+  opset: 17
+  bench_runs: 50
+  max_map_drop: 0.02
+promote:
+  min_improvement: 0.0
+monitoring:
+  drift_share: 0.3
+  min_samples: 30
+  max_confidence_drop: 0.2
+  ct_cooldown_hours: 6
