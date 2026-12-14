@@ -1,122 +1,103 @@
-# Détection d'EPI en milieu de travail (YOLO + MLOps)
+# Détection d'EPI en milieu de travail — YOLO + plateforme MLOps
 
-Projet du module **Deep Learning Avancé** — Cycle ingénieur IA & Data Science, 3e année, TEK-UP.
-Axe 3 : détection d'objets en temps réel.
+Projet des modules **Deep Learning Avancé** et **MLOps** — Cycle ingénieur IA & Data Science, TEK-UP.
+Équipe : Omar Ghannem, Wala Mhatli (et Oumaima Ghannem pour la partie Deep Learning).
 
-Une application web détecte, à partir d'une image ou de la webcam, les personnes et leurs équipements
-de protection (17 classes du dataset SH17) et affiche une **alerte rouge** quand une tête est détectée sans casque.
+Une application web détecte, sur une image ou la webcam, les personnes et leurs équipements de protection
+(17 classes du dataset SH17) et lève une **alerte** quand une tête est détectée sans casque.
+Autour du modèle, une chaîne MLOps complète : données versionnées (DVC), expériences et Model Registry
+(MLflow), orchestration (Prefect), CI/CD/CT (GitHub Actions + Prefect), monitoring (Prometheus, Grafana, Evidently).
 
-## Lancer la démo
+## Démarrage rapide
 
 ```bash
-docker-compose up --build
+cp .env.example .env              # puis changer ADMIN_TOKEN
+dvc pull                          # données (data/sample) depuis le remote DVC
+docker compose up -d --build      # toute la plateforme (environnement dev)
 ```
 
 | Service | Adresse | Rôle |
 | --- | --- | --- |
-| Frontend React | http://localhost:3000 | Upload, galerie, webcam, boîtes, alerte, latence |
-| API FastAPI | http://localhost:8000/docs | Swagger : `/health`, `/model/metadata`, `/predict`, `/predict/visualize` |
-| MLflow | http://localhost:5000 | Runs d'entraînement + Model Registry (alias `staging` / `production`) |
+| Frontend React | http://localhost:3000 | Upload, galerie, webcam, boîtes, alerte |
+| API FastAPI | http://localhost:8000/docs | Swagger ; `/metrics` pour Prometheus |
+| MLflow | http://localhost:5000 | Runs (paramètres, métriques, artefacts) + Model Registry |
+| Prefect | http://localhost:4200 | Flows : entraînement, ingestion, monitoring, rollback |
+| Prometheus | http://localhost:9090 | Métriques et règles d'alerte |
+| Grafana | http://localhost:3002 | Tableau de bord « EPI - Monitoring » (admin / admin) |
 
-Le backend charge le modèle depuis le **MLflow Model Registry** (`models:/sh17-ppe-detector@production`).
-S'il n'y en a pas, il prend `models/model.onnx`. Sans modèle, l'API répond `503`.
+Staging et production (images GHCR) : `bash scripts/deploy.sh staging <tag>` puis `bash scripts/deploy.sh prod prod`.
 
-Avant le premier lancement, placer à la racine le contenu de `outputs.zip` produit par le notebook Kaggle :
-`mlflow/` (dézipper `mlflow.zip` dedans), `models/model.onnx`, et les images de `examples/` dans `frontend/public/examples/`.
+## Documentation
 
-## Architecture
-
-```
-Webcam / image ──► Frontend React ──HTTP──► FastAPI ──► ONNX Runtime (modèle chargé une fois)
-                                              ▲
-                     MLflow Model Registry ───┘ (alias production)
-
-Cycle ML :  SH17 brut ─(DVC: prepare)─► data/processed ─► train YOLO ─► MLflow (runs)
-            ─► evaluate (par classe, par taille) ─► export ONNX + latence ─► Registry staging → production
-Cycle CI :  push / pull request ─► black + flake8 + pytest + eslint + build ─► docker compose build
-```
+| Document | Contenu |
+| --- | --- |
+| [docs/architecture.md](docs/architecture.md) | Schéma d'architecture, flux de données et de modèles, choix techniques |
+| [docs/deploiement.md](docs/deploiement.md) | Installation, environnements dev/staging/prod, CI/CD, rollback, scénario de démo |
+| [docs/api.md](docs/api.md) | Endpoints, exemples de requêtes et de réponses |
+| [docs/monitoring.md](docs/monitoring.md) | Métriques, alertes, dérive, rapport de monitoring |
+| [docs/collaboration.md](docs/collaboration.md) | Branches, commits et pull requests à deux |
+| `rapport_technique.pdf` | Rapport Deep Learning (source LaTeX dans `report/`) |
 
 ## Arborescence
 
 ```
-.github/workflows/   ci-tests.yml (lint + pytest + build front), docker-build.yml
-data/                raw/ et processed/ : versionnés par DVC, jamais dans Git
-src/data/dataset.py  split train/val/test + redimensionnement (stage DVC "prepare")
-src/models/          architecture.py, train.py (MLflow), evaluate.py, export.py (ONNX + Registry)
-backend/             FastAPI : app/{main,schemas,inference,rules}.py, tests/test_api.py, Dockerfile
-frontend/            React (Vite) : src/{components,services}, Dockerfile (build + nginx)
-notebooks/           kaggle_training.ipynb (entraînement GPU de bout en bout)
-docker-compose.yml   mlflow + backend + frontend
-dvc.yaml, params.yaml, dvc.lock, .dvcignore
+src/
+  data/          dataset.py (split + redimensionnement), validation.py, ingest.py
+  models/        train.py, evaluate.py, export.py (ONNX), promote.py (porte de qualité + rollback),
+                 quality_gate.py, metrics.py, architecture.py
+  monitoring/    drift.py (Evidently : dérive des données et baisse de confiance)
+  pipelines/     flows.py (flows Prefect), serve.py (déploiements planifiés)
+  utils/         mlflow_utils.py, data_config.py
+tests/           tests unitaires : données, modèle, registry, drift, flows Prefect
+backend/         API FastAPI + métriques Prometheus + journal des prédictions ; tests d'intégration
+frontend/        React (Vite) servi par nginx ; URL de l'API injectée au démarrage
+notebooks/       kaggle_training.ipynb (entraînement GPU complet), make_sample.ipynb (échantillon DVC)
+configs/         params_gpu.yaml, env/{dev,staging,prod}.env, prometheus/, grafana/
+docker/          train.Dockerfile (image d'entraînement et d'orchestration)
+scripts/         deploy.sh, rollback.sh, simulate_traffic.py
+dvc.yaml         prepare -> train -> evaluate -> export      params.yaml : profil CPU local
+.github/workflows/ ci.yml (lint, tests unitaires, intégration, front)   cd.yml (GHCR, staging, prod, rollback)
 ```
 
-`data/raw` est la dépendance du stage DVC `prepare` ; `dvc.lock` contient les empreintes exactes des
-données brutes et produites (il joue le rôle de `data.dvc`).
-
-## Données : SH17
-
-- 8 099 images (Pexels), 75 994 instances, 17 classes, format YOLO, licence **CC BY-NC-SA 4.0**.
-- Source : https://github.com/ahmadmughees/SH17dataset — article arXiv 2407.04590 — copie Kaggle.
-- Ordre des classes = `sh17.yaml` (alphabétique), différent du README officiel.
-
-| Split | Origine | Images |
-| --- | --- | --- |
-| train | 90 % du train officiel | 5 831 |
-| val | 10 % du train officiel, seed 42 | 648 |
-| test | val officiel (comparable au benchmark publié) | 1 620 |
-
-Le split est fait **avant** toute augmentation (augmentations Ultralytics à la volée, sur train uniquement).
-Les images sont réduites une fois à 1 280 px de grand côté ; les labels normalisés restent valides.
-
-## Reproduire l'entraînement
-
-Sur Kaggle (GPU) : ouvrir `notebooks/kaggle_training.ipynb`, ajouter le dataset SH17 en Input, mettre son
-nom GitHub, puis *Save & Run All*. Le notebook fait : `dvc repro` → 3 entraînements suivis dans MLflow
-→ analyse → export ONNX → Registry → `outputs.zip`.
-
-En local (avec GPU) :
+## Pipeline ML (DVC)
 
 ```bash
-pip install -r requirements-train.txt
-dvc repro                                   # prepare
-python -m src.models.train                  # baseline (params.yaml)
-python -m src.models.train --model yolo26n --name yolo26n-640
-python -m src.models.evaluate               # meilleur run choisi sur la validation
-python -m src.models.export                 # ONNX + latence + Registry
-mlflow ui                                   # ou docker-compose
+dvc pull                 # récupère data/sample depuis le remote
+dvc repro                # prepare -> train -> evaluate -> export (ignore les étapes à jour)
+dvc metrics show         # métriques des étapes train / evaluate / export
+dvc push                 # sauvegarde des sorties sur le remote
 ```
 
-## Règle d'alerte
-
-Une tête (`head`) est conforme si le centre d'un casque (`helmet`) se trouve dans sa boîte agrandie de 50 %
-vers le haut. Sinon : alerte. On part de `head` (11 985 instances) car `helmet` est rare (927).
-Limite : un casque non détecté produit une fausse alerte.
+`params.yaml` est le profil **CPU local** (échantillon de 500 images, 320 px, 3 époques : quelques minutes,
+pour la démo). `configs/params_gpu.yaml` est le profil **GPU** utilisé sur Kaggle (SH17 complet, 640 px, 30 époques).
 
 ## Qualité du code
 
 ```bash
-cd backend && pip install -r requirements-dev.txt && pytest -v     # 18 tests
-black --check backend src && flake8 backend src
+pip install -r requirements-dev.txt && pytest tests -v       # tests unitaires ML (35)
+cd backend && pip install -r requirements-dev.txt && pytest -v   # tests d'intégration API (26)
+black --check src tests backend && flake8 src tests backend/app backend/tests
 cd frontend && npm ci && npm run lint && npm run build
 ```
 
-Les tests de l'API n'ont pas besoin des poids : le modèle est remplacé par un faux détecteur
-(`tests/conftest.py`), et le post-traitement ONNX (letterbox, NMS, formats YOLOv8 et YOLO26) est testé sur des sorties synthétiques.
+## Données : SH17
 
-## Résultats
+8 099 images, 75 994 instances, 17 classes, format YOLO, licence CC BY-NC-SA 4.0
+(https://github.com/ahmadmughees/SH17dataset). Split : train 5 831 / val 648 (10 % du train officiel, seed 42) /
+test 1 620 (val officiel). Le split est fait avant toute augmentation.
 
-Trois runs suivis dans MLflow (expérience `sh17-ppe`), même seed, même split. Choix du meilleur sur la validation.
+## Résultats (entraînement GPU, Kaggle)
 
-| Run | val mAP50-95 | test mAP50 | test mAP50-95 | AP50 helmet | AP50 safety-vest | GPU (ms) |
-| --- | --- | --- | --- | --- | --- | --- |
-| baseline-yolov8n-640 (30 epochs) | 32,0 % | 52,7 % | 32,4 % | 60,7 % | 42,2 % | 3,1 |
-| yolo26n-640 (30 epochs) | 32,3 % | 53,3 % | 33,2 % | 62,3 % | 38,5 % | 3,1 |
-| **yolov8n-960** (20 epochs) | **33,7 %** | **56,9 %** | **35,0 %** | **68,5 %** | 39,7 % | 7,5 |
-| Référence publiée YOLOv8n | — | 58,0 % | 36,6 % | — | — | — |
+| Run | val mAP50-95 | test mAP50 | test mAP50-95 | AP50 helmet | Registry |
+| --- | --- | --- | --- | --- | --- |
+| baseline-yolov8n-640 | 32,0 % | 52,7 % | 32,4 % | 60,7 % | — |
+| yolo26n-640 | 32,3 % | 53,3 % | 33,2 % | 62,3 % | v1 |
+| **yolov8n-960** | **33,7 %** | **56,9 %** | **35,0 %** | **68,5 %** | **v2, production** |
 
-Rappel du meilleur modèle par taille d'objet (test, IoU 0,5) : < 16 px 22,9 % · 16-32 px 63,0 % · 32-96 px 78,9 % · > 96 px 87,8 %.
+Rappel par taille d'objet (test, IoU 0,5) : < 16 px 22,9 % · 16-32 px 63,0 % · 32-96 px 78,9 % · > 96 px 87,8 %.
+ONNX Runtime CPU : 141,6 ms contre 216,9 ms en PyTorch.
 
-Export ONNX (yolov8n-960, CPU Kaggle) : PyTorch 216,9 ms → ONNX Runtime 141,6 ms (×1,53).
-Model Registry : `sh17-ppe-detector` v2 (yolov8n-960) en `production` ; v1 (yolo26n-640) conservée.
+## Règle d'alerte
 
-Rapport complet : `rapport_technique.pdf` (source LaTeX dans `report/`).
+Une tête (`head`) est conforme si le centre d'un casque (`helmet`) se trouve dans sa boîte agrandie de 50 %
+vers le haut ; sinon, alerte. Limite : un casque non détecté produit une fausse alerte.

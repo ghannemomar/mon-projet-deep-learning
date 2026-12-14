@@ -1,0 +1,35 @@
+# Déploiement d'un environnement (staging ou prod) à partir des images publiées sur GHCR.
+# Ne pas lancer à la main : utiliser scripts/deploy.sh staging|prod <tag>  (et scripts/rollback.sh).
+# Réutilise MLflow et le réseau de la plateforme dev (docker compose up -d d'abord).
+services:
+  backend:
+    image: ghcr.io/${GHCR_OWNER:-ghannemomar}/epi-backend:${TAG:?TAG manquant}
+    env_file: configs/env/${ENV_NAME:?ENV_NAME manquant}.env
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MODEL_PATH: /models/model.onnx
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-token}
+      PREDICTIONS_LOG: /monitoring/logs/predictions_${ENV_NAME}.jsonl
+      DRIFT_STATUS_PATH: /monitoring/drift_status.json
+    volumes:
+      - ./models:/models:ro
+      - ./mlflow:/mlflow:ro
+      - ./monitoring:/monitoring
+    ports: ["${BACKEND_PORT}:8000"]
+    networks:
+      default:
+        aliases: ["backend-${ENV_NAME}"]
+    restart: unless-stopped
+
+  frontend:
+    image: ghcr.io/${GHCR_OWNER:-ghannemomar}/epi-frontend:${TAG}
+    environment:
+      API_URL: http://localhost:${BACKEND_PORT}
+    ports: ["${FRONTEND_PORT}:80"]
+    depends_on: [backend]
+    restart: unless-stopped
+
+networks:
+  default:
+    name: epi-net
+    external: true

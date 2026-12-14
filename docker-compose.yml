@@ -1,7 +1,17 @@
-# Lancement de toute la solution :  docker-compose up --build
-#   Frontend : http://localhost:3000
-#   API      : http://localhost:8000/docs  (Swagger)
-#   MLflow   : http://localhost:5000       (runs + Model Registry)
+# Plateforme MLOps complète en local (environnement dev).
+#   docker compose up -d --build
+#   Frontend   http://localhost:3000        API (Swagger)  http://localhost:8000/docs
+#   MLflow     http://localhost:5000        Prefect        http://localhost:4200
+#   Prometheus http://localhost:9090        Grafana        http://localhost:3002 (admin / admin)
+# Staging et prod (images GHCR) : scripts/deploy.sh staging|prod <tag>
+name: epi
+
+x-pipelines: &pipelines
+  build:
+    context: .
+    dockerfile: docker/train.Dockerfile
+  image: ${PIPELINES_IMAGE:-epi-pipelines:dev}
+
 services:
   mlflow:
     image: ghcr.io/mlflow/mlflow:v2.19.0
@@ -11,32 +21,104 @@ services:
       --default-artifact-root /mlflow/mlruns
       --host 0.0.0.0 --port 5000
     volumes:
-      - ./mlflow:/mlflow          # dossier mlflow/ récupéré depuis Kaggle
-    ports:
-      - "5000:5000"
+      - ./mlflow:/mlflow
+    ports: ["5000:5000"]
+    restart: unless-stopped
 
   backend:
     build: ./backend
+    image: epi-backend:dev
+    env_file: configs/env/dev.env
     environment:
-      MLFLOW_TRACKING_URI: http://mlflow:5000   # modèle lu dans le Registry (alias production)
-      MODEL_NAME: sh17-ppe-detector
-      MODEL_ALIAS: production
-      MODEL_PATH: /models/model.onnx           # secours si le Registry est vide
-      CORS_ORIGINS: "*"
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MODEL_PATH: /models/model.onnx          # secours si le Registry est vide
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-token}
+      PREDICTIONS_LOG: /monitoring/logs/predictions.jsonl
+      DRIFT_STATUS_PATH: /monitoring/drift_status.json
     volumes:
       - ./models:/models:ro
       - ./mlflow:/mlflow:ro
-    ports:
-      - "8000:8000"
-    depends_on:
-      - mlflow
+      - ./monitoring:/monitoring
+    ports: ["8000:8000"]
+    depends_on: [mlflow]
+    restart: unless-stopped
 
   frontend:
-    build:
-      context: ./frontend
-      args:
-        VITE_API_URL: http://localhost:8000
-    ports:
-      - "3000:80"
+    build: ./frontend
+    image: epi-frontend:dev
+    environment:
+      API_URL: http://localhost:8000
+    ports: ["3000:80"]
+    depends_on: [backend]
+
+  # ---------- orchestration (Prefect) ----------
+  prefect-server:
+    <<: *pipelines
+    command: prefect server start --host 0.0.0.0 --port 4200
+    environment:
+      PREFECT_UI_API_URL: http://localhost:4200/api
+      PREFECT_SERVER_ANALYTICS_ENABLED: "false"
+    volumes:
+      - prefect-data:/root/.prefect
+    ports: ["4200:4200"]
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:4200/api/health"]
+      interval: 10s
+      retries: 12
+    restart: unless-stopped
+
+  pipelines:
+    <<: *pipelines
+    command: python -m src.pipelines.serve
+    env_file: configs/env/dev.env
+    environment:
+      PREFECT_API_URL: http://prefect-server:4200/api
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      API_URLS: http://backend:8000
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-token}
+      PROJECT_ROOT: /app
+      TRAINING_CRON: ${TRAINING_CRON:-0 3 * * 1}
+      MONITORING_INTERVAL: ${MONITORING_INTERVAL:-600}
+      INGESTION_INTERVAL: ${INGESTION_INTERVAL:-300}
+    volumes:
+      - .:/app                 # code + .git + data + dvc-storage (remote DVC local)
+      - ./mlflow:/mlflow       # mêmes chemins d'artefacts que le serveur MLflow
+    shm_size: "2gb"            # DataLoader PyTorch
     depends_on:
-      - backend
+      prefect-server: {condition: service_healthy}
+      mlflow: {condition: service_started}
+    restart: unless-stopped
+
+  # ---------- monitoring ----------
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --web.enable-lifecycle
+    volumes:
+      - ./configs/prometheus:/etc/prometheus:ro
+      - ./monitoring/targets:/etc/prometheus/targets:ro   # cibles staging/prod ajoutées par deploy.sh
+    ports: ["9090:9090"]
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/epi-monitoring.json
+    volumes:
+      - ./configs/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./configs/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports: ["3002:3000"]
+    depends_on: [prometheus]
+    restart: unless-stopped
+
+networks:
+  default:
+    name: epi-net
+
+volumes:
+  prefect-data:
+  grafana-data:

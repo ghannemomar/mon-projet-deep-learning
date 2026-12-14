@@ -1,0 +1,142 @@
+# CD : après une CI réussie sur main -> build et push des images sur GHCR, validation en staging,
+# puis promotion en production après approbation manuelle (environnement GitHub "production").
+# Rollback : Actions -> CD -> Run workflow, avec le tag à remettre en production.
+name: CD
+
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      rollback_tag:
+        description: "Tag existant à remettre en production (ex. sha-1a2b3c4). Vide = build normal."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  build-push:
+    name: Build & push (GHCR)
+    if: >
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'workflow_dispatch' && inputs.rollback_tag == '')
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    strategy:
+      matrix:
+        include:
+          - {image: epi-backend, context: backend, file: backend/Dockerfile}
+          - {image: epi-frontend, context: frontend, file: frontend/Dockerfile}
+          - {image: epi-pipelines, context: ., file: docker/train.Dockerfile}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      - id: tag
+        run: |
+          echo "tag=sha-$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+          echo "OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.image }}:${{ steps.tag.outputs.tag }}
+            ${{ env.REGISTRY }}/${{ env.OWNER }}/${{ matrix.image }}:staging
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+
+  staging:
+    name: Staging (smoke tests sur les images publiées)
+    needs: build-push
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Démarrer l'API et l'interface (configuration staging)
+        env:
+          TAG: ${{ needs.build-push.outputs.tag }}
+        run: |
+          docker run -d --name api --env-file configs/env/staging.env -p 8001:8000 \
+            "$REGISTRY/$OWNER/epi-backend:$TAG"
+          docker run -d --name ui -e API_URL=http://localhost:8001 -p 3001:80 \
+            "$REGISTRY/$OWNER/epi-frontend:$TAG"
+      - name: Smoke tests (santé, documentation, métriques, interface, latence)
+        run: |
+          for i in $(seq 1 30); do curl -sf http://localhost:8001/health && break; sleep 3; done
+          curl -sf http://localhost:8001/health
+          curl -sf http://localhost:8001/openapi.json > /dev/null
+          curl -sf http://localhost:8001/metrics/ | grep -q epi_model_loaded
+          curl -sf http://localhost:3001/config.js | grep -q 8001
+          curl -sf -o /dev/null -w "latence /health : %{time_total}s\n" http://localhost:8001/health
+      - name: Journaux en cas d'échec
+        if: failure()
+        run: |
+          docker logs api
+          docker logs ui
+
+  production:
+    name: Production (approbation manuelle)
+    needs: [build-push, staging]
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - run: echo "OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v3
+      - name: Promouvoir les images (tag prod)
+        env:
+          TAG: ${{ needs.build-push.outputs.tag }}
+        run: |
+          for img in epi-backend epi-frontend epi-pipelines; do
+            docker buildx imagetools create -t "$REGISTRY/$OWNER/$img:prod" "$REGISTRY/$OWNER/$img:$TAG"
+          done
+          echo "Production = $TAG. Sur la machine cible : bash scripts/deploy.sh prod prod" >> "$GITHUB_STEP_SUMMARY"
+
+  rollback:
+    name: Rollback de la production
+    if: github.event_name == 'workflow_dispatch' && inputs.rollback_tag != ''
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - run: echo "OWNER=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v3
+      - name: Remettre l'ancien tag en production
+        env:
+          TAG: ${{ inputs.rollback_tag }}
+        run: |
+          for img in epi-backend epi-frontend epi-pipelines; do
+            docker buildx imagetools create -t "$REGISTRY/$OWNER/$img:prod" "$REGISTRY/$OWNER/$img:$TAG"
+          done
+          echo "Rollback : prod = $TAG" >> "$GITHUB_STEP_SUMMARY"

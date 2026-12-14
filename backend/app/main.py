@@ -5,6 +5,8 @@ Endpoints :
 - GET  /model/metadata    : version du modèle (MLflow Registry), classes, taille d'entrée
 - POST /predict           : image -> détections JSON + conformité + latence
 - POST /predict/visualize : image -> image JPEG annotée (boîtes colorées + bandeau d'alerte)
+- POST /model/reload      : recharge le modèle "production" du Registry (appelé par Prefect)
+- GET  /metrics           : métriques Prometheus (système + modèle + dérive)
 Swagger : http://localhost:8000/docs
 """
 
@@ -12,27 +14,40 @@ from __future__ import annotations
 
 import logging
 import os
+import time
+import uuid
 from contextlib import asynccontextmanager
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
+from prometheus_client import make_asgi_app
 
+from app import monitoring as mon
 from app.inference import Detector, load_detector
 from app.rules import check_compliance
-from app.schemas import ErrorResponse, HealthResponse, ModelMetadata, PredictResponse
+from app.schemas import ErrorResponse, HealthResponse, ModelMetadata, PredictResponse, ReloadResponse
 
-logging.basicConfig(level=logging.INFO)
+mon.setup_logging()
+logger = logging.getLogger("epi.api")
 MAX_BYTES = 10 * 1024 * 1024  # 10 Mo
+
+
+def install_model(app: FastAPI) -> dict:
+    detector, info = load_detector()
+    app.state.detector, app.state.model_info = detector, info
+    mon.set_model_info(info, detector is not None)
+    logger.info("Modèle servi : %s v%s (%s)", info.get("name"), info.get("version"), info.get("source"))
+    return info
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # chargé une seule fois au démarrage, réutilisé par toutes les requêtes
-    app.state.detector, app.state.model_info = load_detector()
+    install_model(app)
     yield
 
 
@@ -49,7 +64,35 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.mount("/metrics", make_asgi_app())
+
 ERRORS = {400: {"model": ErrorResponse}, 503: {"model": ErrorResponse}}
+
+
+@app.middleware("http")
+async def observe_requests(request: Request, call_next):
+    """Latence, code de retour et identifiant de chaque requête (métriques + logs d'erreur)."""
+    request.state.request_id = request.headers.get("X-Request-ID", uuid.uuid4().hex[:12])
+    start = time.perf_counter()
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+    except Exception:
+        logger.exception("Erreur non gérée (requête %s)", request.state.request_id)
+        raise
+    finally:
+        route = request.scope.get("route")
+        endpoint = getattr(route, "path", "autre")
+        if endpoint != "/metrics":
+            mon.HTTP_REQUESTS.labels(request.method, endpoint, str(status)).inc()
+            mon.HTTP_LATENCY.labels(endpoint).observe(time.perf_counter() - start)
+    response.headers["X-Request-ID"] = request.state.request_id
+    if status >= 400:
+        logger.warning(
+            "Requête %s %s -> %s (%s)", request.method, request.url.path, status, request.state.request_id
+        )
+    return response
 
 
 def get_detector(request: Request) -> Detector:
@@ -75,7 +118,32 @@ async def run_prediction(request: Request, file: UploadFile, conf: float):
     detector = get_detector(request)
     img = await read_image(file)
     result = await run_in_threadpool(detector.predict, img, conf)  # n'empêche pas les autres requêtes
-    return img, result, check_compliance(result["detections"])
+    compliance = check_compliance(result["detections"])
+    monitor(request, img, result, compliance)
+    return img, result, compliance
+
+
+def monitor(request: Request, img: np.ndarray, result: dict, compliance: dict) -> None:
+    """Métriques Prometheus + ligne JSON dans le journal des prédictions (source du drift)."""
+    try:
+        version = str(request.app.state.model_info.get("version"))
+        source = request.headers.get("X-Source", "production")
+        features = mon.image_features(img)
+        mon.observe_prediction(result, compliance, version, source, features)
+        mon.prediction_logger.log(
+            {
+                "request_id": request.state.request_id,
+                "status": "ok",
+                "source": source,
+                "model_version": version,
+                "latency_ms": result["latency_ms"]["total"],
+                **features,
+                **mon.prediction_features(result["detections"], compliance),
+                "classes": sorted({d["label"] for d in result["detections"]}),
+            }
+        )
+    except Exception:  # noqa: BLE001 - le monitoring ne doit jamais faire échouer une prédiction
+        logger.exception("Monitoring de la prédiction impossible")
 
 
 @app.get("/health", response_model=HealthResponse, tags=["système"])
@@ -113,6 +181,32 @@ async def predict(
         "image_height": img.shape[0],
         "compliance": compliance,
         "latency_ms": result["latency_ms"],
+    }
+
+
+@app.post(
+    "/model/reload", response_model=ReloadResponse, responses={403: {"model": ErrorResponse}}, tags=["modèle"]
+)
+async def reload_model(request: Request, x_admin_token: str | None = Header(default=None)):
+    """Recharge le modèle "production" depuis le Registry, sans redémarrer l'API (appelé après une
+    promotion ou un rollback). Protégé par ADMIN_TOKEN si la variable est définie."""
+    expected = os.getenv("ADMIN_TOKEN")
+    if expected and x_admin_token != expected:
+        raise HTTPException(status_code=403, detail="Jeton d'administration invalide")
+    previous = getattr(request.app.state, "model_info", {}) or {}
+    previous_detector = getattr(request.app.state, "detector", None)
+    info = await run_in_threadpool(install_model, request.app)
+    if request.app.state.detector is None and previous_detector is not None:
+        # rollback automatique : on garde l'ancien modèle plutôt que de servir des 503
+        request.app.state.detector, request.app.state.model_info = previous_detector, previous
+        mon.set_model_info(previous, True)
+        mon.MODEL_RELOADS.labels("echec").inc()
+        raise HTTPException(status_code=503, detail="Nouveau modèle introuvable : ancien modèle conservé")
+    mon.MODEL_RELOADS.labels("ok").inc()
+    return {
+        "previous_version": previous.get("version"),
+        "version": info.get("version"),
+        "source": info["source"],
     }
 
 

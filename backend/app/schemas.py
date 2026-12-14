@@ -61,3 +61,9 @@ class ModelMetadata(BaseModel):
 
 class ErrorResponse(BaseModel):
     detail: str
+
+
+class ReloadResponse(BaseModel):
+    previous_version: str | None
+    version: str | None
+    source: str
