@@ -1,5 +1,7 @@
-// Appels à l'API FastAPI. L'URL vient de la variable VITE_API_URL (fixée au build Docker).
-export const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000'
+// Appels à l'API FastAPI.
+// URL de l'API : window.API_URL (config.js écrit au démarrage du conteneur, une même image pour
+// staging et prod), sinon VITE_API_URL (npm run dev), sinon localhost:8000.
+export const API_URL = window.API_URL || import.meta.env.VITE_API_URL || 'http://localhost:8000'
 
 async function handle(res) {
   if (!res.ok) {
