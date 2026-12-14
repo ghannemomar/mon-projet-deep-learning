@@ -2,6 +2,7 @@
 # Démo complète de la plateforme MLOps : ingestion -> entraînement -> déploiement -> prédiction -> monitoring.
 #   bash scripts/demo.sh            # enchaîne tout (~20-30 min, surtout l'entraînement CPU)
 #   DEMO_PAUSE=1 bash scripts/demo.sh   # attend "Entrée" entre les étapes (pour la soutenance)
+#   DEMO_RAPIDE=1 bash scripts/demo.sh  # sans l'entraînement en direct (~5 min) : montre le dernier run
 # Prérequis : docker compose up -d (les 7 services) ; data/sample récupéré par dvc pull.
 # Résultat : reports/rapport_demo.md (valeurs observées, à reprendre dans docs/monitoring.md).
 set -uo pipefail
@@ -37,7 +38,13 @@ step "1/8  Santé de la plateforme"
 ok=1
 for url in "$API/health" http://localhost:3000 http://localhost:5000 http://localhost:4200/api/health \
            http://localhost:9090/-/ready http://localhost:3002/api/health; do
-  if curl -sf -o /dev/null "$url"; then echo "  OK   $url"; else echo "  KO   $url"; ok=0; fi
+  code=000
+  for _ in 1 2 3 4 5 6; do   # jusqu'à 30 s si le service vient de (re)démarrer
+    code=$(curl -s -o /dev/null -w "%{http_code}" "$url")
+    [ "$code" = 200 ] && break
+    sleep 5
+  done
+  if [ "$code" = 200 ]; then echo "  OK   $url"; else echo "  KO   $url (HTTP $code)"; ok=0; fi
 done
 [ "$ok" = 1 ] || echo "!! Un service ne répond pas : docker compose ps / docker compose logs <service>"
 note "## 1. Plateforme"
@@ -68,8 +75,13 @@ fi
 
 # ------------------------------------------------------------------ 4
 step "4/8  Entraînement continu : pipeline DVC orchestré par Prefect (CPU, quelques minutes)"
-run_flow training-pipeline/training -p 'trigger="demo"' --watch-timeout 3600
 note "## 4. Entraînement (flow training-pipeline)"
+if [ "${DEMO_RAPIDE:-0}" = 1 ]; then
+  echo "  mode rapide : pas d'entraînement en direct, résultats du dernier run (voir Prefect et MLflow)"
+  note "- Mode rapide : résultats du dernier entraînement."
+else
+  run_flow training-pipeline/training -p 'trigger="demo"' --watch-timeout 3600
+fi
 [ -f reports/train_metrics.json ] && { note "Métriques d'entraînement :"; block < reports/train_metrics.json; }
 [ -f reports/eval_metrics.json ] && { note "Évaluation sur le test :"; block < reports/eval_metrics.json; }
 [ -f reports/export_metrics.json ] && { note "Export ONNX :"; block < reports/export_metrics.json; }
