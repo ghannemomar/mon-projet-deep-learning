@@ -1,15 +1,19 @@
-"""Analyse d'erreurs du meilleur modèle + tableau comparatif de tous les runs.
+"""Analyse d'erreurs d'un modèle + tableau comparatif des runs MLflow.
 
 1) Rappel par taille d'objet sur le test (justifie le test d'un imgsz plus grand :
    35,7 % des boîtes font moins de 32 px à 640 px d'entrée).
-2) Tableau comparatif des runs (mAP, latence) -> comparison.csv, logué dans MLflow.
+2) Tableau comparatif des runs (mAP, latence) -> reports/comparison.csv, logué dans MLflow.
 
-Lancement : python -m src.models.evaluate            (choisit le meilleur run sur la VALIDATION)
+Deux modes :
+    python -m src.models.evaluate             meilleur run de l'expérience, choisi sur la VALIDATION
+    python -m src.models.evaluate --pipeline  run produit par l'étape train (reports/train_run.json),
+                                              écrit reports/eval_metrics.json (étape DVC "evaluate")
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 import matplotlib
@@ -20,22 +24,23 @@ import mlflow  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 import yaml  # noqa: E402
-from ultralytics import YOLO  # noqa: E402
 
+from src.models.metrics import BUCKETS, match_greedy, size_bucket_counts, yolo_to_xyxy  # noqa: E402
+from src.utils.data_config import data_yaml  # noqa: E402
 from src.utils.mlflow_utils import setup_experiment  # noqa: E402
 
-BUCKETS = [("<16 px", 0, 16), ("16-32 px", 16, 32), ("32-96 px", 32, 96), (">96 px", 96, 1e9)]
-
-
-def iou_matrix(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    x1 = np.maximum(a[:, None, 0], b[None, :, 0])
-    y1 = np.maximum(a[:, None, 1], b[None, :, 1])
-    x2 = np.minimum(a[:, None, 2], b[None, :, 2])
-    y2 = np.minimum(a[:, None, 3], b[None, :, 3])
-    inter = np.clip(x2 - x1, 0, None) * np.clip(y2 - y1, 0, None)
-    area_a = (a[:, 2] - a[:, 0]) * (a[:, 3] - a[:, 1])
-    area_b = (b[:, 2] - b[:, 0]) * (b[:, 3] - b[:, 1])
-    return inter / (area_a[:, None] + area_b[None, :] - inter + 1e-9)
+COMPARISON_COLS = {
+    "tags.mlflow.runName": "run",
+    "params.model": "modele",
+    "params.imgsz": "imgsz",
+    "params.epochs": "epochs",
+    "metrics.val_best_mAP50_95": "val_mAP50_95",
+    "metrics.test_mAP50": "test_mAP50",
+    "metrics.test_mAP50_95": "test_mAP50_95",
+    "metrics.test_AP50_helmet": "AP50_helmet",
+    "metrics.test_AP50_safety-vest": "AP50_vest",
+    "metrics.gpu_inference_ms": "gpu_ms",
+}
 
 
 def best_run(exp_id: str) -> pd.Series:
@@ -45,12 +50,13 @@ def best_run(exp_id: str) -> pd.Series:
 
 
 def size_analysis(weights: str, imgsz: int, conf: float = 0.25) -> pd.DataFrame:
-    cfg = yaml.safe_load(open("runs/data.yaml"))
+    from ultralytics import YOLO
+
+    cfg = yaml.safe_load(open(data_yaml()))
     img_dir = Path(cfg["path"]) / cfg["test"]
     lbl_dir = Path(str(img_dir).replace("/images/", "/labels/"))
     model = YOLO(weights)
-    found = {b[0]: 0 for b in BUCKETS}
-    total = {b[0]: 0 for b in BUCKETS}
+    totals = {b[0]: {"objets": 0, "detectes": 0} for b in BUCKETS}
     for res in model.predict(source=str(img_dir), imgsz=imgsz, conf=conf, stream=True, verbose=False):
         h, w = res.orig_shape
         scale = imgsz / max(h, w)  # taille de l'objet telle que le réseau la voit
@@ -59,98 +65,88 @@ def size_analysis(weights: str, imgsz: int, conf: float = 0.25) -> pd.DataFrame:
         if not rows:
             continue
         g = np.array(rows)
-        gcls = g[:, 0].astype(int)
-        gt = np.stack(
-            [
-                (g[:, 1] - g[:, 3] / 2) * w,
-                (g[:, 2] - g[:, 4] / 2) * h,
-                (g[:, 1] + g[:, 3] / 2) * w,
-                (g[:, 2] + g[:, 4] / 2) * h,
-            ],
-            1,
+        gt = yolo_to_xyxy(g, w, h)
+        matched = match_greedy(
+            res.boxes.xyxy.cpu().numpy(),
+            res.boxes.cls.cpu().numpy().astype(int),
+            res.boxes.conf.cpu().numpy(),
+            gt,
+            g[:, 0].astype(int),
         )
-        matched = np.zeros(len(gt), bool)
-        pb = res.boxes.xyxy.cpu().numpy()
-        pc = res.boxes.cls.cpu().numpy().astype(int)
-        order = res.boxes.conf.cpu().numpy().argsort()[::-1]
-        if len(pb):
-            ious = iou_matrix(pb, gt)
-            for i in order:  # appariement glouton, une vérité terrain par prédiction
-                cand = np.where((gcls == pc[i]) & ~matched & (ious[i] >= 0.5))[0]
-                if len(cand):
-                    matched[cand[ious[i, cand].argmax()]] = True
         sizes = np.sqrt((gt[:, 2] - gt[:, 0]) * (gt[:, 3] - gt[:, 1])) * scale
-        for name, lo, hi in BUCKETS:
-            sel = (sizes >= lo) & (sizes < hi)
-            total[name] += int(sel.sum())
-            found[name] += int((sel & matched).sum())
+        for name, c in size_bucket_counts(sizes, matched).items():
+            totals[name]["objets"] += c["objets"]
+            totals[name]["detectes"] += c["detectes"]
     return pd.DataFrame(
         [
             {
                 "taille": n,
-                "objets": total[n],
-                "detectes": found[n],
-                "rappel": found[n] / total[n] if total[n] else 0.0,
+                "objets": t["objets"],
+                "detectes": t["detectes"],
+                "rappel": t["detectes"] / t["objets"] if t["objets"] else 0.0,
             }
-            for n, _, _ in BUCKETS
+            for n, t in totals.items()
         ]
     )
+
+
+def plot_recall(df: pd.DataFrame, title: str, path: str) -> None:
+    fig, ax = plt.subplots(figsize=(6, 3.5))
+    ax.bar(df["taille"], df["rappel"] * 100, color="#2a78d6")
+    ax.set_ylabel("Rappel (%) à IoU 0,5")
+    ax.set_title(title)
+    for i, v in enumerate(df["rappel"] * 100):
+        ax.text(i, v + 1, f"{v:.0f} %", ha="center")
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    plt.close(fig)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run-id")
+    ap.add_argument("--pipeline", action="store_true", help="évalue le run de l'étape train (DVC)")
     args = ap.parse_args()
     exp_id = setup_experiment()
+    Path("reports").mkdir(exist_ok=True)
 
     # tableau comparatif de tous les runs terminés
     runs = mlflow.search_runs([exp_id])
-    cols = {
-        "tags.mlflow.runName": "run",
-        "params.model": "modele",
-        "params.imgsz": "imgsz",
-        "params.epochs": "epochs",
-        "metrics.val_best_mAP50_95": "val_mAP50_95",
-        "metrics.test_mAP50": "test_mAP50",
-        "metrics.test_mAP50_95": "test_mAP50_95",
-        "metrics.test_AP50_helmet": "AP50_helmet",
-        "metrics.test_AP50_safety-vest": "AP50_vest",
-        "metrics.gpu_inference_ms": "gpu_ms",
-    }
-    comp = runs[[c for c in cols if c in runs]].rename(columns=cols)
-    comp = comp[comp["test_mAP50"].notna()].sort_values("val_mAP50_95", ascending=False)
-    Path("reports").mkdir(exist_ok=True)
+    comp = runs[[c for c in COMPARISON_COLS if c in runs]].rename(columns=COMPARISON_COLS)
+    if "test_mAP50" in comp:
+        comp = comp[comp["test_mAP50"].notna()].sort_values("val_mAP50_95", ascending=False)
     comp.to_csv("reports/comparison.csv", index=False)
     print(comp.to_string(index=False))
 
-    run = mlflow.get_run(args.run_id) if args.run_id else None
-    row = best_run(exp_id) if run is None else None
-    run_id = args.run_id or row["run_id"]
+    if args.pipeline:
+        info = json.load(open("reports/train_run.json"))
+        run_id, weights = info["run_id"], "artifacts/best.pt"
+    else:
+        run_id = args.run_id or best_run(exp_id)["run_id"]
+        weights = mlflow.get_run(run_id).data.tags.get("weights_path")
+        if not weights or not Path(weights).exists():
+            weights = mlflow.artifacts.download_artifacts(run_id=run_id, artifact_path="weights/best.pt")
     run = mlflow.get_run(run_id)
-    weights = run.data.tags.get("weights_path")
-    if not weights or not Path(weights).exists():
-        weights = mlflow.artifacts.download_artifacts(run_id=run_id, artifact_path="weights/best.pt")
     imgsz = int(run.data.params["imgsz"])
-    print(f"Meilleur run (sur la validation) : {run.info.run_name} ({run_id})")
+    conf = yaml.safe_load(open("params.yaml")).get("evaluate", {}).get("conf", 0.25)
+    print(f"Run évalué : {run.info.run_name} ({run_id})")
 
-    df = size_analysis(weights, imgsz)
+    df = size_analysis(weights, imgsz, conf)
     df.to_csv("reports/recall_by_size.csv", index=False)
     print(df.to_string(index=False))
-    fig, ax = plt.subplots(figsize=(6, 3.5))
-    ax.bar(df["taille"], df["rappel"] * 100, color="#3b6ea5")
-    ax.set_ylabel("Rappel (%) à IoU 0,5")
-    ax.set_title(f"Rappel par taille d'objet — {run.info.run_name}")
-    for i, v in enumerate(df["rappel"] * 100):
-        ax.text(i, v + 1, f"{v:.0f} %", ha="center")
-    fig.tight_layout()
-    fig.savefig("reports/recall_by_size.png", dpi=150)
+    plot_recall(df, f"Rappel par taille d'objet — {run.info.run_name}", "reports/recall_by_size.png")
+
+    eval_metrics = {
+        f"recall_{r['taille'].replace(' ', '').replace('<', 'lt').replace('>', 'gt')}": float(r["rappel"])
+        for _, r in df.iterrows()
+    }
+    eval_metrics.update(
+        {k: run.data.metrics.get(k) for k in ("test_mAP50", "test_mAP50_95", "val_best_mAP50_95")}
+    )
+    json.dump(eval_metrics, open("reports/eval_metrics.json", "w"), indent=2)
 
     with mlflow.start_run(run_id=run_id):
-        for _, r in df.iterrows():
-            mlflow.log_metric(
-                f"test_recall_{r['taille'].replace(' ', '').replace('<', 'lt').replace('>', 'gt')}",
-                float(r["rappel"]),
-            )
+        mlflow.log_metrics({f"test_{k}": v for k, v in eval_metrics.items() if k.startswith("recall_")})
         for f in ["reports/recall_by_size.csv", "reports/recall_by_size.png", "reports/comparison.csv"]:
             mlflow.log_artifact(f, "analysis")
 

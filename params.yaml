@@ -1,13 +1,32 @@
+# Profil LOCAL (CPU) : pipeline complet sur l'échantillon data/sample en quelques minutes.
+# Le profil GPU (SH17 complet, Kaggle) est dans configs/params_gpu.yaml.
 prepare:
-  max_side: 1280   # grand côté des images après redimensionnement
-  val_frac: 0.1    # part du train officiel gardée pour la validation
+  raw_dir: data/sample   # data/raw pour SH17 complet
+  max_side: 640          # grand côté après redimensionnement (1280 en GPU)
+  val_frac: 0.1          # part du train officiel gardée pour la validation
   seed: 42
+  validate: true         # contrôle qualité des labels avant le split
 train:
-  model: yolov8n   # baseline (comparable au benchmark SH17)
-  imgsz: 640
-  epochs: 30
-  batch: 32
+  model: yolov8n         # baseline (même modèle que le benchmark SH17)
+  imgsz: 320
+  epochs: 3
+  batch: 16
   patience: 10
   seed: 42
-  cache: ram       # images gardées en mémoire : entraînement plus rapide sur Kaggle
-  workers: 4
+  cache: false
+  workers: 2
+  device: cpu
+  fraction: 1.0
+evaluate:
+  conf: 0.25
+export:
+  opset: 17
+  bench_runs: 20         # passages pour la mesure de latence
+  max_map_drop: 0.05     # écart de mAP@50 toléré entre ONNX et PyTorch
+promote:
+  min_improvement: 0.0   # le candidat doit égaler ou dépasser la production (mAP@[.5:.95] de validation)
+monitoring:
+  drift_share: 0.3       # dérive si au moins 30 % des variables ont dérivé
+  min_samples: 30        # prédictions minimum avant d'analyser
+  max_confidence_drop: 0.2
+  ct_cooldown_hours: 6   # délai minimal entre deux réentraînements automatiques
