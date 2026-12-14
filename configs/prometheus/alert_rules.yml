@@ -1,0 +1,49 @@
+# Règles d'alerte : visibles dans Prometheus (onglet Alerts) et dans Grafana.
+groups:
+  - name: epi-systeme
+    rules:
+      - alert: ApiIndisponible
+        expr: up{job=~"epi-api.*"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "L'API de détection ({{ $labels.env }}) ne répond plus"
+      - alert: LatenceP95Elevee
+        expr: histogram_quantile(0.95, sum(rate(epi_http_request_duration_seconds_bucket{endpoint=~"/predict.*"}[5m])) by (le)) > 1
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "Latence p95 de /predict > 1 s"
+      - alert: TauxErreursEleve
+        expr: |
+          sum(rate(epi_http_requests_total{status=~"5.."}[5m]))
+            / clamp_min(sum(rate(epi_http_requests_total[5m])), 1e-9) > 0.05
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "Plus de 5 % de réponses 5xx"
+      - alert: ModeleNonCharge
+        expr: epi_model_loaded == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "Aucun modèle chargé dans l'API"
+
+  - name: epi-modele
+    rules:
+      - alert: DeriveDesDonnees
+        expr: epi_data_drift_detected == 1
+        labels: {severity: warning}
+        annotations:
+          summary: "Dérive des données détectée par Evidently (part dérivée {{ $value }})"
+      - alert: BaisseDeConfiance
+        expr: epi_confidence_drop > 0.2
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Confiance moyenne en baisse de plus de 20 % (concept drift probable)"
+      - alert: EchecsDeRechargement
+        expr: increase(epi_model_reloads_total{result="echec"}[30m]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "Un rechargement de modèle a échoué (l'ancien modèle est conservé)"
