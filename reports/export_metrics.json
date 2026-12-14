@@ -1,0 +1,7 @@
+{
+  "version": 5,
+  "onnx_ok": true,
+  "onnx_cpu_ms_p50": 11.258970000199042,
+  "torch_cpu_ms_p50": 25.540648499827512,
+  "onnx_speedup": 2.2684711389564045
+}

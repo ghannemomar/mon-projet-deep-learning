@@ -1,0 +1,6 @@
+{
+  "run_id": "dba5ebda396f40b2930ca007c7648001",
+  "run_name": "yolov8n-320",
+  "imgsz": 320,
+  "model": "yolov8n"
+}
