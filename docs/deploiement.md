@@ -76,6 +76,9 @@ Le nouveau modèle n'est servi que s'il passe la porte de qualité (voir `docs/a
 
 ## 7. Scénario de démonstration (≈ 15 min)
 
+Tout le scénario est automatisé : `bash scripts/demo.sh` (ou `DEMO_PAUSE=1 bash scripts/demo.sh` pour avancer
+étape par étape devant le jury). Il écrit les valeurs observées dans `reports/rapport_demo.md`.
+
 1. **Plateforme** : `docker compose ps`, puis ouvrir Prefect (4 déploiements), MLflow (runs et Registry), Grafana.
 2. **Prédiction** : http://localhost:3000, une image avec et sans casque ; Swagger `/predict`.
 3. **Référence de dérive** : `python scripts/simulate_traffic.py --mode reference --n 100`.
