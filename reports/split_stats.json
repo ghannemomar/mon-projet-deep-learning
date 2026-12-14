@@ -1,0 +1,14 @@
+{
+  "train": {
+    "images": 5831,
+    "instances": 54369
+  },
+  "val": {
+    "images": 648,
+    "instances": 6267
+  },
+  "test": {
+    "images": 1620,
+    "instances": 15358
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "promoted": false,
+  "promote": false,
+  "reason": "candidat 0.1159 < production 0.3372",
+  "candidate": 0.11591,
+  "production": 0.33721,
+  "candidate_version": "5",
+  "production_version_before": "2",
+  "production_version_after": "2"
+}

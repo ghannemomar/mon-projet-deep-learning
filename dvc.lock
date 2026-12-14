@@ -3,27 +3,151 @@ stages:
   prepare:
     cmd: python -m src.data.dataset
     deps:
-    - path: data/raw/train_files.txt
+    - path: data/sample/train_files.txt
       hash: md5
-      md5: 4c2514534c18fb39ab56fd16e04526d6
-      size: 175811
-    - path: data/raw/val_files.txt
+      md5: 3a2200a1be091510bbc77e537dba8dd0
+      size: 10070
+      isexec: true
+    - path: data/sample/val_files.txt
       hash: md5
-      md5: ad74df7d406779b8eacb7f1a84ebd107
-      size: 43916
+      md5: 9d3c9ef5fb4b9e0a701e701dc1aa70e5
+      size: 2510
+      isexec: true
     - path: src/data/dataset.py
       hash: md5
-      md5: 5f8301e2462dc49a12ffd9dec04e64e7
-      size: 3799
+      md5: 9c3d293d9454f665bae48ba183357659
+      size: 4557
+      isexec: true
+    - path: src/data/validation.py
+      hash: md5
+      md5: 20cb5a5e2e93824075dcdd22ce22c55e
+      size: 2702
+      isexec: true
     params:
       params.yaml:
         prepare:
-          max_side: 1280
+          raw_dir: data/sample
+          max_side: 640
           val_frac: 0.1
           seed: 42
+          validate: true
     outs:
     - path: data/processed
       hash: md5
-      md5: 16f5e25ef03fbc2e057ed4245183e161.dir
-      size: 1860457268
-      nfiles: 16200
+      md5: 32822bb6e1c36da588fb0e66f0d6ffc7.dir
+      size: 31829488
+      nfiles: 1002
+  train:
+    cmd: python -m src.models.train
+    deps:
+    - path: data/processed
+      hash: md5
+      md5: 5a96c54166b72bd6e7fc18e0ddfc9374.dir
+      size: 32004037
+      nfiles: 1005
+    - path: src/models/architecture.py
+      hash: md5
+      md5: 01940dceecceae7bd5ffbbf954275908
+      size: 775
+      isexec: true
+    - path: src/models/train.py
+      hash: md5
+      md5: 36d4b50eceec20b6077945775da39f1b
+      size: 6429
+      isexec: true
+    params:
+      params.yaml:
+        train:
+          model: yolov8n
+          imgsz: 320
+          epochs: 3
+          batch: 16
+          patience: 10
+          seed: 42
+          cache: false
+          workers: 2
+          device: cpu
+          fraction: 1.0
+    outs:
+    - path: artifacts/best.pt
+      hash: md5
+      md5: aa1e61f7f94738b924c336add4685b3c
+      size: 6465066
+    - path: reports/train_metrics.json
+      hash: md5
+      md5: 73b455a62abe93e06470982f66627c60
+      size: 139
+    - path: reports/train_run.json
+      hash: md5
+      md5: ecb7c9a7bbae53c3a57888dd2701cd8e
+      size: 117
+  evaluate:
+    cmd: python -m src.models.evaluate --pipeline
+    deps:
+    - path: artifacts/best.pt
+      hash: md5
+      md5: 4c5a6c6abbc4df9ae8abdaa0888ca9fb
+      size: 6465066
+    - path: data/processed
+      hash: md5
+      md5: c673038ee1d43fcd6d5484fe01b55524.dir
+      size: 32004037
+      nfiles: 1005
+    - path: reports/train_run.json
+      hash: md5
+      md5: c1d2155f1a3d86868b80a200d8feb5d4
+      size: 117
+    - path: src/models/evaluate.py
+      hash: md5
+      md5: 8b1d08a78b6b125000a4ef525df0149b
+      size: 6300
+      isexec: true
+    - path: src/models/metrics.py
+      hash: md5
+      md5: 95610a2a59f63fd7351c6798eae89323
+      size: 2284
+      isexec: true
+    params:
+      params.yaml:
+        evaluate:
+          conf: 0.25
+    outs:
+    - path: reports/eval_metrics.json
+      hash: md5
+      md5: 43a83fc000fb7bad85e2fd8ab4d12696
+      size: 261
+    - path: reports/recall_by_size.csv
+      hash: md5
+      md5: 19ef339af131e79de8018dd6aea87b3e
+      size: 161
+  export:
+    cmd: python -m src.models.export --pipeline
+    deps:
+    - path: artifacts/best.pt
+      hash: md5
+      md5: aa1e61f7f94738b924c336add4685b3c
+      size: 6465066
+    - path: reports/train_run.json
+      hash: md5
+      md5: ecb7c9a7bbae53c3a57888dd2701cd8e
+      size: 117
+    - path: src/models/export.py
+      hash: md5
+      md5: ac8c97005cfbad4876da7e95382186c5
+      size: 7223
+      isexec: true
+    params:
+      params.yaml:
+        export:
+          opset: 17
+          bench_runs: 20
+          max_map_drop: 0.05
+    outs:
+    - path: artifacts/model.onnx
+      hash: md5
+      md5: f85c1d357ba2024689fb5eb64cdf5c7b
+      size: 12662862
+    - path: reports/export_metrics.json
+      hash: md5
+      md5: 730fcec78915e62fb8115d496655ac1c
+      size: 158

@@ -59,39 +59,44 @@ Les échecs de flows Prefect sont journalisés dans `monitoring/alerts.jsonl` et
 
 ## Rapport de monitoring (démo du 14/12/2026, plateforme locale, CPU)
 
-Valeurs observées pendant `bash scripts/demo.sh` (détail brut : `reports/rapport_demo.md`).
+Valeurs observées pendant `bash scripts/demo.sh`, après correction des deux problèmes décrits en fin de section
+(détail brut : `reports/rapport_demo.md`).
 
 | Élément | Valeur observée |
 | --- | --- |
 | Modèle servi | `sh17-ppe-detector` v2 (yolov8n-960), alias `production`, chargé depuis le Model Registry |
-| Trafic | 918 requêtes au total dont 100 images de référence, 40 normales, 120 dégradées ; 0 réponse 5xx |
-| Latence p95 de `/predict` | 0,41 s (ONNX Runtime CPU, images 960 px) |
-| Confiance moyenne des détections | 0,62 sur la référence → 0,37 sur le trafic dégradé |
-| Dérive sur le trafic dégradé | 9 variables sur 9 en dérive (part = 1,0 ; seuil 0,3) : luminosité, contraste, netteté, taille, nombre de détections, de têtes et de casques, confiance |
-| Baisse de confiance (concept drift) | 40,9 % (seuil 20 %) |
+| Trafic | 1 602 requêtes au total (dont 100 images de référence, 40 normales, 120 dégradées) ; 0 réponse 5xx |
+| Latence p95 de `/predict` | 0,25 s (ONNX Runtime CPU, images 960 px) |
+| Confiance moyenne des détections | 0,68 sur la référence → 0,36 sur le trafic courant dégradé |
+| Dérive sur le trafic dégradé | 6 variables sur 9 en dérive (part = 0,67 ; seuil 0,3) : luminosité, contraste, netteté, nombre de détections, nombre de têtes, confiance moyenne. La taille des images (p = 1,0) et le nombre de casques ne dérivent pas : la référence est maintenant représentative |
+| Baisse de confiance (concept drift) | 46,5 % (seuil 20 %) |
 | Alertes Prometheus déclenchées | `DeriveDesDonnees`, `BaisseDeConfiance` |
 | Action automatique | ré-entraînement déclenché par le flow `monitoring-drift` (CT), puis délai de 6 h avant un nouveau déclenchement |
 | Rollback | production v2 → v1 (rechargement à chaud par `/model/reload`, sans redémarrer l'API), puis retour en v2 |
+| Reprise sur erreur | remote DVC injoignable depuis le conteneur : 3 tentatives, puis poursuite avec les données locales et alerte `dvc_pull_failed` |
 
 ### Entraînement de démonstration (profil CPU : 400 images, 320 px, 3 époques)
 
-| Métrique | Modèle de démo (v4) | Production (v2, Kaggle GPU) |
+| Métrique | Candidat de démo (v5) | Production (v2, Kaggle GPU) |
 | --- | --- | --- |
 | val mAP50-95 | 11,6 % | 33,7 % |
 | test mAP50 | 15,4 % | 56,9 % |
 | test mAP50-95 | 9,1 % | 35,0 % |
-| ONNX vs PyTorch (mAP50) | 14,9 % vs 15,4 % : export validé | — |
+| Rappel par taille (< 16 / 16-32 / 32-96 / > 96 px) | 7,4 / 37,9 / 67,9 / 83,9 % | 22,9 / 63,0 / 78,9 / 87,8 % |
+| Latence CPU (p50) | ONNX 11,3 ms contre PyTorch 25,5 ms (× 2,27) | — |
+| ONNX vs PyTorch (mAP50) | export validé (écart < 5 points) | — |
 
-La porte de qualité compare la mAP50-95 de validation : le modèle de démo reste candidat (`staging`) et la
-production reste sur la v2. C'est le comportement attendu : un entraînement court sur CPU ne doit jamais
-remplacer le modèle entraîné sur GPU.
+**Porte de qualité** : « candidat 0,1159 < production 0,3372 » → v5 reste candidat (`staging`), la production
+reste sur la v2. C'est le comportement attendu : un entraînement court sur CPU ne doit jamais remplacer le
+modèle entraîné sur GPU. Lors de la relance, DVC n'a ré-exécuté que l'étape `export` (prepare, train et
+evaluate étaient à jour).
 
-### Problèmes relevés pendant la démo et corrections
+### Problèmes relevés pendant la première démo et corrections
 
 | Constat | Cause | Correction |
 | --- | --- | --- |
-| Étape `export` en échec (`Object of type bool is not JSON serializable`) | booléen NumPy écrit dans `export_metrics.json` | conversion en types Python (`fix(export)`) ; l'échec a bien été capté par le hook Prefect et journalisé dans `alerts.jsonl` |
+| Étape `export` en échec (`Object of type bool is not JSON serializable`) | booléen NumPy écrit dans `export_metrics.json` | conversion en types Python ; l'échec avait bien été capté par le hook Prefect et journalisé dans `alerts.jsonl` |
 | Dérive signalée sur du trafic **normal** (taille, netteté, confiance) | la référence prenait les 100 premières images par ordre alphabétique : échantillon non représentatif | référence tirée au hasard avec une graine fixe (`simulate_traffic.py`, `ensure_reference`) |
 
-Ces deux constats illustrent l'intérêt du monitoring et des hooks d'échec : les erreurs ont été vues,
-journalisées et corrigées par une branche `fix/…` relue en pull request.
+Ces constats illustrent l'intérêt du monitoring et des hooks d'échec : les erreurs ont été vues,
+journalisées et corrigées par des branches `fix/…` relues en pull request.
